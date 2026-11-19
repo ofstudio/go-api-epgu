@@ -244,8 +244,10 @@ func (c *Client) TokenExchange(ctx context.Context, code, scope, redirectURI str
 		http.MethodPost,
 		TokenEndpoint,
 		"application/x-www-form-urlencoded",
+		"",
 		strings.NewReader(reqBody.Encode()),
 		result,
+		jsonError,
 	); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTokenExchange, err)
 	}
@@ -305,8 +307,10 @@ func (c *Client) TokenExchangePKCS7(ctx context.Context, code, scope, redirectUR
 		http.MethodPost,
 		TokenEndpointPKCS7,
 		"application/x-www-form-urlencoded",
+		"",
 		strings.NewReader(reqBody.Encode()),
 		result,
+		jsonError,
 	); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTokenExchange, err)
 	}
@@ -355,8 +359,10 @@ func (c *Client) TokenUpdate(ctx context.Context, oid, redirectURI string) (*Tok
 		http.MethodPost,
 		TokenEndpoint,
 		"application/x-www-form-urlencoded",
+		"",
 		strings.NewReader(reqBody.Encode()),
 		result,
+		jsonError,
 	); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTokenUpdate, err)
 	}
@@ -404,8 +410,10 @@ func (c *Client) TokenUpdatePKCS7(ctx context.Context, oid, redirectURI string) 
 		http.MethodPost,
 		TokenEndpointPKCS7,
 		"application/x-www-form-urlencoded",
+		"",
 		strings.NewReader(reqBody.Encode()),
 		result,
+		jsonError,
 	); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTokenUpdate, err)
 	}
@@ -413,6 +421,31 @@ func (c *Client) TokenUpdatePKCS7(ctx context.Context, oid, redirectURI string) 
 		return nil, fmt.Errorf("%w: %w", ErrTokenUpdate, ErrStateMismatch)
 	}
 	return result, nil
+}
+
+// GetIssuedPermissions возвращает все согласия пользователя, выданные организации.
+//
+// Параметры:
+//   - accessToken - маркер доступа ЕСИА любого типа с любой областью доступа (scope)
+//   - oid - идентификатор пользователя в ЕСИА.
+//
+// Возвращает список согласий [IssuedPermission] либо цепочку ошибок из [ErrGetIssuedPermissions] и других:
+//   - [ErrESIA_035000] - пользователь не найден
+//   - [ErrESIA_039870] - ИС не найдена
+//
+// Подробнее см. «Методические рекомендации по интеграции с REST API Цифрового профиля»,
+// версия 1.71, раздел 4.2.3.
+func (c *Client) GetIssuedPermissions(ctx context.Context, accessToken, oid string) ([]IssuedPermission, error) {
+	endpoint := "/esia-rs/api/public/v2/prns/" + url.PathEscape(oid) + "/issued/permissions"
+	var response permissionElements[issuedPermissionResponse]
+	if err := c.request(ctx, http.MethodGet, endpoint, "", accessToken, nil, &response, issuedPermissionsError); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrGetIssuedPermissions, err)
+	}
+	permissions := make([]IssuedPermission, len(response.Elements))
+	for i, element := range response.Elements {
+		permissions[i] = element.permission()
+	}
+	return permissions, nil
 }
 
 func (c *Client) sign(args ...string) (string, error) {

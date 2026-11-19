@@ -13,9 +13,11 @@ func (c *Client) request(
 	ctx context.Context,
 	method,
 	endpoint,
-	contentType string,
+	contentType,
+	accessToken string,
 	body io.Reader,
 	result any,
+	decodeError func([]byte) error,
 ) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURI+endpoint, body)
 	if err != nil {
@@ -24,6 +26,10 @@ func (c *Client) request(
 
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+
+	if accessToken != "" {
+		req.Header.Set("Authorization", "Bearer "+accessToken)
 	}
 
 	c.logReq(req)
@@ -36,7 +42,7 @@ func (c *Client) request(
 	c.logRes(res)
 
 	if res.StatusCode >= 400 {
-		return c.responseError(res)
+		return c.responseError(res, decodeError)
 	}
 
 	//goland:noinspection ALL

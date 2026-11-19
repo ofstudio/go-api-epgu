@@ -11,10 +11,11 @@ import (
 
 // Ошибки первого уровня.
 var (
-	ErrAuthURI       = errors.New("ошибка при создании авторизационной ссылки")
-	ErrParseCallback = errors.New("ошибка обратного вызова")
-	ErrTokenExchange = errors.New("ошибка запроса токена")
-	ErrTokenUpdate   = errors.New("ошибка обновления токена")
+	ErrAuthURI              = errors.New("ошибка при создании авторизационной ссылки")
+	ErrParseCallback        = errors.New("ошибка обратного вызова")
+	ErrTokenExchange        = errors.New("ошибка запроса токена")
+	ErrTokenUpdate          = errors.New("ошибка обновления токена")
+	ErrGetIssuedPermissions = errors.New("ошибка получения согласий пользователя")
 )
 
 // Ошибки второго уровня.
@@ -30,6 +31,8 @@ var (
 
 // Ошибки ЕСИА.
 var (
+	ErrESIA_035000 = errors.New("ESIA-035000: Пользователь не найден")
+	ErrESIA_039870 = errors.New("ESIA-039870: Выбранная информационная система не найдена")
 	ErrESIA_036700 = errors.New("ESIA-036700: Не указана мнемоника типа согласия")
 	ErrESIA_036701 = errors.New("ESIA-036701: Не найден тип согласия")
 	ErrESIA_036702 = errors.New("ESIA-036702: Не указан обязательный скоуп для типа согласия")
@@ -104,18 +107,18 @@ func callbackError(query url.Values) error {
 	)
 }
 
-// responseError - возвращает ошибку ЕСИА по коду ошибки в ответе от ЕСИА при обмене кода на маркер доступа.
+// responseError - возвращает ошибку ЕСИА по коду ошибки в HTTP-ответе от ЕСИА.
 // Пример сообщения об ошибке:
 //
 //	HTTP 400 Bad request: ESIA-007014: Запрос не содержит обязательного параметра [error='invalid_request', error_description='ESIA-007014: The request does not contain the mandatory parameter' state='48d1a8dc-0b7d-418a-b4ef-2c7797f77dc9']'
-func (c *Client) responseError(res *http.Response) error {
+func (c *Client) responseError(res *http.Response, decodeError func([]byte) error) error {
 	if res == nil || res.StatusCode < 400 {
 		return nil
 	}
-	return fmt.Errorf("HTTP %s: %w", res.Status, c.bodyError(res))
+	return fmt.Errorf("HTTP %s: %w", res.Status, c.bodyError(res, decodeError))
 }
 
-func (c *Client) bodyError(res *http.Response) error {
+func (c *Client) bodyError(res *http.Response, decodeError func([]byte) error) error {
 	//goland:noinspection ALL
 	defer res.Body.Close()
 	body, err := io.ReadAll(res.Body)
@@ -124,7 +127,7 @@ func (c *Client) bodyError(res *http.Response) error {
 	}
 	ct := res.Header.Get("Content-Type")
 	if isJSONContentType(ct) {
-		return jsonError(body)
+		return decodeError(body)
 	}
 	return fmt.Errorf("%w: '%s'", ErrUnexpectedContentType, ct)
 }
@@ -144,7 +147,28 @@ func jsonError(body []byte) error {
 	)
 }
 
+// issuedPermissionsError разбирает ошибку REST API или ответ в формате OAuth.
+func issuedPermissionsError(body []byte) error {
+	var response struct {
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		return fmt.Errorf("%w: %w", ErrJSONUnmarshal, err)
+	}
+	if response.Code == "" && response.Message == "" {
+		return jsonError(body)
+	}
+	err, ok := errESIAIdx[response.Code]
+	if !ok {
+		err = ErrESIA_unknown
+	}
+	return fmt.Errorf("%w [code='%s', message='%s']", err, response.Code, response.Message)
+}
+
 var errESIAIdx = map[string]error{
+	"ESIA-035000": ErrESIA_035000,
+	"ESIA-039870": ErrESIA_039870,
 	"ESIA-036700": ErrESIA_036700,
 	"ESIA-036701": ErrESIA_036701,
 	"ESIA-036702": ErrESIA_036702,

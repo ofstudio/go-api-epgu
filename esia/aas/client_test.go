@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 
@@ -846,5 +848,142 @@ func (suite *suiteTestClient) TestTokenUpdatePKCS7() {
 		suite.ErrorIs(err, ErrTokenUpdate)
 		suite.ErrorIs(err, ErrStateMismatch)
 		suite.Nil(token)
+	})
+}
+
+func (suite *suiteTestClient) TestGetIssuedPermissions() {
+	suite.Run("v2 permissions", func() {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			suite.Equal(http.MethodGet, r.Method)
+			suite.Equal("/esia-rs/api/public/v2/prns/2080044531/issued/permissions", r.URL.Path)
+			suite.Empty(r.URL.RawQuery)
+			suite.Equal("Bearer test-token", r.Header.Get("Authorization"))
+			body, err := io.ReadAll(r.Body)
+			suite.NoError(err)
+			suite.Empty(body)
+
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_, _ = io.WriteString(w, `{
+				"stateFacts":["EntityRoot","hasSize"], "size":99, "elements":[
+					{"stateFacts":["Identifiable"], "id":30, "personId":7435533, "subjOid":2080044531,
+					 "kidId":86321969, "kidInfo":{"kidFullname":"Ручкин Лука Петрович","kidBirthdate":1507928400},
+					 "orgId":7413781, "orgShortName":"Организация", "ogrn":"1047702026701", "orgAddress":"Москва",
+					 "permissionId":1, "sysname":"PERS_DATA", "name":"Персональные данные", "description":"Доступ к данным",
+					 "responsibleObject":"Ответственный", "sessionId":"session", "signatureId":"signature", "signatureStatus":"ISSUED",
+					 "status":"A", "issuedOn":1711009721, "expiredOn":3288857321, "createdOn":1711009700, "updatedOn":1712129958,
+					 "scopes":{"size":41,"elements":[{"sysname":"ils_doc","name":"ИЛС ПФР","description":"Сведения об ИЛС","orgGroup":"Социальный фонд России"},{"sysname":"fullname"}]},
+					 "purposes":{"elements":[{"sysname":"CREDIT","name":"Выдача кредита"}]},
+					 "actions":{"elements":[{"sysname":"ALL_ACTIONS_TO_DATA","name":"Обработка данных"}]}},
+					{"id":24, "status":"W", "purposes":{"size":0,"elements":[]}},
+					{"id":27, "status":"D", "kidId":86321969, "issuedOn":0}
+				]}`)
+		}))
+		defer server.Close()
+
+		client := NewClient(server.URL, "test", nil).WithHTTPClient(server.Client())
+		permissions, err := client.GetIssuedPermissions(context.Background(), "test-token", "2080044531")
+		suite.Require().NoError(err)
+		kidId := int64(86321969)
+		issued := time.Unix(1711009721, 0).UTC()
+		expired := time.Unix(3288857321, 0).UTC()
+		epoch := time.Unix(0, 0).UTC()
+		suite.Equal([]IssuedPermission{
+			{
+				Id: 30, PersonId: 7435533, SubjOid: 2080044531, KidId: &kidId,
+				KidInfo: &IssuedPermissionKid{KidFullname: "Ручкин Лука Петрович", KidBirthdate: time.Unix(1507928400, 0).UTC()},
+				OrgId:   7413781, OrgShortName: "Организация", Ogrn: "1047702026701", OrgAddress: "Москва",
+				PermissionId: 1, Sysname: "PERS_DATA", Name: "Персональные данные", Description: "Доступ к данным",
+				ResponsibleObject: "Ответственный", SessionId: "session", SignatureId: "signature", SignatureStatus: "ISSUED",
+				Status: PermissionStatusActive, IssuedOn: &issued, ExpiredOn: &expired,
+				CreatedOn: time.Unix(1711009700, 0).UTC(), UpdatedOn: time.Unix(1712129958, 0).UTC(),
+				Scopes: []IssuedPermissionScope{
+					{Sysname: "ils_doc", Name: "ИЛС ПФР", Description: "Сведения об ИЛС", OrgGroup: "Социальный фонд России"},
+					{Sysname: "fullname"},
+				},
+				Purposes: []IssuedPermissionItem{{Sysname: "CREDIT", Name: "Выдача кредита"}},
+				Actions:  []IssuedPermissionItem{{Sysname: "ALL_ACTIONS_TO_DATA", Name: "Обработка данных"}},
+			},
+			{Id: 24, Status: PermissionStatusWaiting, Purposes: []IssuedPermissionItem{}},
+			{Id: 27, Status: PermissionStatusRevoked, KidId: &kidId, IssuedOn: &epoch},
+		}, permissions)
+	})
+
+	suite.Run("empty elements", func() {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			suite.Equal("/esia-rs/api/public/v2/prns/a%2Fb/issued/permissions", r.URL.EscapedPath())
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"size":3,"elements":[]}`)
+		}))
+		defer server.Close()
+
+		client := NewClient(server.URL, "test", nil)
+		permissions, err := client.GetIssuedPermissions(context.Background(), "test-token", "a/b")
+		suite.Require().NoError(err)
+		suite.Equal([]IssuedPermission{}, permissions)
+	})
+}
+
+func (suite *suiteTestClient) TestGetIssuedPermissionsErrors() {
+	for _, tc := range []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		wantErr     error
+		wantDetail  string
+	}{
+		{"REST user not found", 404, "application/json", `{"code":"ESIA-035000","message":"Не найдена учетная запись с указанным OID"}`, ErrESIA_035000, "Не найдена учетная запись с указанным OID"},
+		{"REST system not found", 404, "application/json", `{"code":"ESIA-039870","message":"Не найдена ИС с указанной мнемоникой"}`, ErrESIA_039870, "Не найдена ИС с указанной мнемоникой"},
+		{"REST unknown code", 404, "application/json", `{"code":"ESIA-999999","message":"Ошибка сервиса"}`, ErrESIA_unknown, "code='ESIA-999999', message='Ошибка сервиса'"},
+		{"user not found", 404, "application/json", `{"error":"not_found","error_description":"ESIA-035000: User not found"}`, ErrESIA_035000, "User not found"},
+		{"system not found", 404, "application/json", `{"error":"not_found","error_description":"ESIA-039870: System not found"}`, ErrESIA_039870, "System not found"},
+		{"unknown code", 404, "application/json", `{"error_description":"ESIA-999999"}`, ErrESIA_unknown, "ESIA-999999"},
+		{"malformed error", 404, "application/json", "{", ErrJSONUnmarshal, ""},
+		{"malformed response", 200, "application/json", "{", ErrJSONUnmarshal, ""},
+		{"invalid timestamp", 200, "application/json", `{"elements":[{"id":1},{"expiredOn":"invalid"}]}`, ErrJSONUnmarshal, ""},
+		{"invalid scopes", 200, "application/json", `{"elements":[{"scopes":[]}]}`, ErrJSONUnmarshal, ""},
+		{"unexpected content type", 200, "text/html", "error", ErrUnexpectedContentType, ""},
+	} {
+		suite.Run(tc.name, func() {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer server.Close()
+
+			client := NewClient(server.URL, "test", nil)
+			permissions, err := client.GetIssuedPermissions(context.Background(), "test-token", "123")
+			suite.ErrorIs(err, ErrGetIssuedPermissions)
+			suite.ErrorIs(err, tc.wantErr)
+			if tc.wantDetail != "" {
+				suite.ErrorContains(err, tc.wantDetail)
+			}
+			if tc.status == http.StatusNotFound {
+				suite.ErrorContains(err, "HTTP 404 Not Found")
+			}
+			suite.Nil(permissions)
+		})
+	}
+
+	suite.Run("transport error", func() {
+		server := httptest.NewServer(http.NotFoundHandler())
+		server.Close()
+		client := NewClient(server.URL, "test", nil)
+		permissions, err := client.GetIssuedPermissions(context.Background(), "test-token", "123")
+		suite.ErrorIs(err, ErrGetIssuedPermissions)
+		suite.ErrorIs(err, ErrRequest)
+		suite.Nil(permissions)
+	})
+
+	suite.Run("context canceled", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		client := NewClient("http://127.0.0.1", "test", nil)
+		permissions, err := client.GetIssuedPermissions(ctx, "test-token", "123")
+		suite.ErrorIs(err, ErrGetIssuedPermissions)
+		suite.ErrorIs(err, ErrRequest)
+		suite.ErrorIs(err, context.Canceled)
+		suite.Nil(permissions)
 	})
 }

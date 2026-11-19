@@ -10,8 +10,9 @@
 //   - [Client.TokenExchangePKCS7] — обменивает код авторизации на маркер доступа (токен) с PKCS#7-подписью client_secret
 //   - [Client.TokenUpdate] — обновляет маркер доступа по идентификатору пользователя (OID)
 //   - [Client.TokenUpdatePKCS7] — обновляет маркер доступа по идентификатору пользователя (OID) с PKCS#7-подписью client_secret
+//   - [Client.GetIssuedPermissions] — возвращает все согласия пользователя, выданные организации, по OID пользователя (API v2)
 //
-// Основные методы без суффикса PKCS7 используют raw-подпись client_secret:
+// AuthURI, TokenExchange и TokenUpdate используют raw-подпись client_secret:
 // в параметр передается Base64URL-кодированная подпись.
 //
 // Методы с суффиксом PKCS7 используют эндпоинты ЕСИА /aas/oauth2/ac и
